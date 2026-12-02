@@ -1,5 +1,5 @@
 {
-  description = "Full-text terminal search for Claude, Codex and OpenCode chats";
+  description = "Full-text terminal search for Claude, Codex, Kimi Code and OpenCode chats";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

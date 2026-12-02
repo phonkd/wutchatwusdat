@@ -1,6 +1,6 @@
 # wutchatwusdat
 
-Search Claude Code, Codex and OpenCode conversations from one terminal. Press Enter to resume a result in the original client and project directory.
+Search Claude Code, Codex, Kimi Code and OpenCode conversations from one terminal. Press Enter to resume a result in the original client and project directory.
 
 ```sh
 nix run
@@ -28,7 +28,7 @@ Type to search all user and assistant text, titles and project paths. Keystrokes
 
 - Up/Down: select a conversation
 - Enter: resume the selected conversation
-- Tab / Shift-Tab: cycle all clients / Recent / Claude / Codex / OpenCode
+- Tab / Shift-Tab: cycle all clients / Recent / Claude / Codex / Kimi / OpenCode
 - Page Up/Down: scroll the preview (matching excerpt followed by transcript)
 - Ctrl-U: clear the query
 - Ctrl-R: refresh the index
@@ -49,9 +49,10 @@ Sources:
 | --- | --- | --- |
 | Claude Code | `~/.claude/projects/*/*.jsonl` | `claude --resume ID` |
 | Codex | `~/.codex/sessions/**/*.jsonl` and `archived_sessions` | `codex resume ID` |
+| Kimi Code | `~/.kimi-code/sessions/*/*/agents/main/wire.jsonl` and `state.json` | `kimi --session ID` |
 | OpenCode | `~/.local/share/opencode/opencode.db` | `opencode --session ID` |
 
-`CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `XDG_DATA_HOME` are respected. Override paths with `--claude-home`, `--codex-home` and `--opencode-home`. OpenCode support targets its SQLite storage format. Claude subagent transcripts, tool output, reasoning and system/developer instructions are excluded. Only locally stored conversations are indexed. If a project's directory was removed, resuming reports the missing directory.
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `KIMI_CODE_HOME` and `XDG_DATA_HOME` are respected. Override paths with `--claude-home`, `--codex-home`, `--kimi-home` and `--opencode-home`. OpenCode support targets its SQLite storage format. Claude and Kimi subagent transcripts, tool output, reasoning and system/developer instructions are excluded. Only locally stored conversations are indexed. If a project's directory was removed, resuming reports the missing directory.
 
 Development:
 

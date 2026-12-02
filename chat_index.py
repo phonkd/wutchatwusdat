@@ -84,6 +84,39 @@ def parse_jsonl(path, provider):
     return sid, title or sid, cwd, '\n\n'.join(messages)
 
 
+def parse_kimi(path):
+    session_dir = path.parents[2]
+    with (session_dir / 'state.json').open() as stream:
+        state = json.load(stream)
+    sid = state.get('id') or session_dir.name
+    cwd = state.get('cwd') or ''
+    title = state.get('title') or ''
+    updated = state.get('updatedAt')
+    modified = updated / 1000 if isinstance(updated, (int, float)) else path.stat().st_mtime
+    messages = []
+    for row in records(path):
+        kind = row.get('type')
+        if kind == 'turn.prompt' and row.get('origin', {}).get('kind') == 'user':
+            role = 'user'
+            body = content(row.get('input'))
+        elif kind == 'context.append_loop_event':
+            event = row.get('event', {})
+            if event.get('type') != 'content.part':
+                continue
+            part = event.get('part', {})
+            if part.get('type') != 'text':
+                continue
+            role = 'assistant'
+            body = content(part)
+        else:
+            continue
+        if body.strip():
+            if not title and role == 'user':
+                title = ' '.join(body.split())[:180]
+            messages.append(f'{role}: {body}')
+    return sid, title or sid, cwd, modified, '\n\n'.join(messages)
+
+
 def put(db, provider, sid, title, cwd, modified, body, source, stamp):
     key = f'{provider}:{sid}'
     old = db.execute('SELECT rowid FROM chats WHERE key=?', (key,)).fetchone()
@@ -117,6 +150,20 @@ def refresh(db, args):
                 changed += 1
             except (OSError, ValueError, TypeError) as exc:
                 warnings.append(f'{path}: {exc}')
+    for path in (args.kimi_home / 'sessions').glob('*/*/agents/main/wire.jsonl'):
+        source = str(path)
+        seen.add(source)
+        try:
+            stat = path.stat()
+            state_stat = (path.parents[2] / 'state.json').stat()
+            stamp = f'{stat.st_mtime_ns}:{stat.st_size}:{state_stat.st_mtime_ns}:{state_stat.st_size}'
+            if old.get(source) == stamp:
+                continue
+            sid, title, cwd, modified, body = parse_kimi(path)
+            put(db, 'kimi', sid, title, cwd, modified, body, source, stamp)
+            changed += 1
+        except (OSError, ValueError, TypeError) as exc:
+            warnings.append(f'{path}: {exc}')
     path = args.opencode_home / 'opencode.db'
     if path.exists():
         try:
@@ -147,7 +194,8 @@ def refresh(db, args):
             seen.update(s for s in old if s.startswith(f'{path}#'))
     # Remove stale entries only for sources within this invocation's roots.
     roots = [str(args.claude_home / 'projects') + '/', str(args.codex_home / 'sessions') + '/',
-             str(args.codex_home / 'archived_sessions') + '/', str(path) + '#']
+             str(args.codex_home / 'archived_sessions') + '/', str(args.kimi_home / 'sessions') + '/',
+             str(path) + '#']
     for row in db.execute('SELECT rowid,source FROM chats').fetchall():
         if any(row['source'].startswith(root) for root in roots) and row['source'] not in seen:
             db.execute('DELETE FROM search WHERE rowid=?', (row['rowid'],))
@@ -197,6 +245,7 @@ def recent_chats(db, limit=1000):
 def resume_command(row):
     return {'claude': ['claude', '--resume', row['sid']],
             'codex': ['codex', 'resume', row['sid']],
+            'kimi': ['kimi', '--session', row['sid']],
             'opencode': ['opencode', '--session', row['sid']]}[row['provider']]
 
 
@@ -234,6 +283,7 @@ def interface(screen, db, args):
                 ('muted', curses.COLOR_BLUE, background),
                 ('claude', curses.COLOR_YELLOW, background),
                 ('codex', curses.COLOR_GREEN, background),
+                ('kimi', curses.COLOR_WHITE, background),
                 ('opencode', curses.COLOR_MAGENTA, background),
                 ('selected', curses.COLOR_BLACK, curses.COLOR_CYAN),
                 ('button', curses.COLOR_BLACK, curses.COLOR_WHITE),
@@ -293,7 +343,7 @@ def interface(screen, db, args):
 
             draw(0, 1, 'WUTCHATWUSDAT', style('accent') | curses.A_BOLD)
             x = 16
-            for client in [None, 'recent', 'claude', 'codex', 'opencode']:
+            for client in [None, 'recent', 'claude', 'codex', 'kimi', 'opencode']:
                 label = ' ' + (client or 'all') + ' '
                 draw(0, x, label, style('selected') if provider == client else style(client or 'muted'))
                 x += len(label)+1
@@ -384,7 +434,7 @@ def interface(screen, db, args):
             elif key == curses.KEY_PPAGE:
                 scroll = max(0,scroll-height//2)
             elif key in ('\t', curses.KEY_BTAB):
-                providers = [None,'recent','claude','codex','opencode']
+                providers = [None,'recent','claude','codex','kimi','opencode']
                 step = -1 if key == curses.KEY_BTAB else 1
                 provider = providers[(providers.index(provider)+step)%len(providers)]
                 rows, selected, scroll = [], 0, 0
@@ -415,7 +465,7 @@ def interface(screen, db, args):
 def main():
     parser = argparse.ArgumentParser(prog="wutchatwusdat", description=__doc__)
     parser.add_argument('query', nargs='?', default='')
-    parser.add_argument('--provider', choices=['claude','codex','opencode'])
+    parser.add_argument('--provider', choices=['claude','codex','kimi','opencode'])
     parser.add_argument('--json', action='store_true', help='Print search results instead of opening the terminal UI')
     parser.add_argument('--index-only', action='store_true')
     parser.add_argument('--no-refresh', action='store_true')
@@ -423,6 +473,7 @@ def main():
     parser.add_argument('--db', type=Path, default=Path(os.environ.get('XDG_CACHE_HOME', str(Path.home()/'.cache')))/'wutchatwusdat/index.sqlite3')
     parser.add_argument('--claude-home', type=Path, default=Path(os.environ.get('CLAUDE_CONFIG_DIR', str(Path.home()/'.claude'))))
     parser.add_argument('--codex-home', type=Path, default=Path(os.environ.get('CODEX_HOME', str(Path.home()/'.codex'))))
+    parser.add_argument('--kimi-home', type=Path, default=Path(os.environ.get('KIMI_CODE_HOME', str(Path.home()/'.kimi-code'))))
     parser.add_argument('--opencode-home', type=Path, default=Path(os.environ.get('XDG_DATA_HOME', str(Path.home()/'.local/share')))/'opencode')
     args = parser.parse_args()
     os.umask(0o077)

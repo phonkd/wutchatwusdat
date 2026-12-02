@@ -13,7 +13,8 @@ class IndexTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
-        self.args = argparse.Namespace(claude_home=root/'claude', codex_home=root/'codex', opencode_home=root/'opencode')
+        self.args = argparse.Namespace(claude_home=root/'claude', codex_home=root/'codex',
+                                       kimi_home=root/'kimi', opencode_home=root/'opencode')
         self.db = app.connect(root/'index.db')
         self.addCleanup(self.db.close)
 
@@ -52,6 +53,44 @@ class IndexTests(unittest.TestCase):
         self.assertFalse(app.search(self.db, 'secret'))
         self.assertFalse(app.search(self.db, 'duplicate'))
 
+    def test_kimi_session_parsing_update_and_delete(self):
+        session = self.args.kimi_home/'sessions/wd_project/session_abc'
+        session.mkdir(parents=True)
+        state = session/'state.json'
+        state.write_text(json.dumps({'id':'session_abc','title':'Kimi chat','cwd':'/tmp','updatedAt':2000}))
+        wire = session/'agents/main/wire.jsonl'
+        self.write(wire, [
+            {'type':'metadata','protocol_version':'1.5'},
+            {'type':'turn.prompt','origin':{'kind':'user'},
+             'input':[{'type':'text','text':'Kimi database question'}]},
+            {'type':'turn.prompt','origin':{'kind':'injection'},
+             'input':[{'type':'text','text':'injected prompt'}]},
+            {'type':'context.append_message','message':{'role':'user','content':'duplicate question'}},
+            {'type':'context.append_loop_event','event':{'type':'content.part',
+             'part':{'type':'think','think':'private reasoning'}}},
+            {'type':'context.append_loop_event','event':{'type':'tool.result',
+             'result':{'output':'tool output'}}},
+            {'type':'context.append_loop_event','event':{'type':'content.part',
+             'part':{'type':'text','text':'Kimi transaction answer'}}}])
+        self.write(session/'agents/agent-0/wire.jsonl', [
+            {'type':'turn.prompt','origin':{'kind':'user'},'input':'subagent text'}])
+        self.assertEqual(app.refresh(self.db, self.args)[0], 1)
+        self.assertEqual(app.refresh(self.db, self.args)[0], 0)
+        row = app.search(self.db, 'database', 'kimi')[0]
+        self.assertEqual((row['sid'], row['title'], row['cwd'], row['modified']),
+                         ('session_abc', 'Kimi chat', '/tmp', 2))
+        self.assertTrue(app.search(self.db, 'transaction'))
+        self.assertEqual(row['body'].count('Kimi database question'), 1)
+        for excluded in ['injected', 'duplicate', 'reasoning', 'output', 'subagent']:
+            self.assertFalse(app.search(self.db, excluded))
+        state.write_text(json.dumps({'id':'session_abc','title':'Renamed Kimi chat',
+                                     'cwd':'/tmp','updatedAt':3000}))
+        self.assertEqual(app.refresh(self.db, self.args)[0], 1)
+        self.assertEqual(app.recent_chats(self.db)[0]['title'], 'Renamed Kimi chat')
+        wire.unlink()
+        app.refresh(self.db, self.args)
+        self.assertFalse(app.search(self.db, 'transaction'))
+
     def test_opencode_part_update(self):
         self.args.opencode_home.mkdir()
         with sqlite3.connect(self.args.opencode_home/'opencode.db') as src:
@@ -67,7 +106,8 @@ class IndexTests(unittest.TestCase):
         self.assertFalse(app.search(self.db, 'oldword'))
 
     def test_resume_argv_and_directory(self):
-        for provider, expected in [('claude',['claude','--resume','abc']), ('codex',['codex','resume','abc']), ('opencode',['opencode','--session','abc'])]:
+        for provider, expected in [('claude',['claude','--resume','abc']), ('codex',['codex','resume','abc']),
+                                   ('kimi',['kimi','--session','abc']), ('opencode',['opencode','--session','abc'])]:
             row = {'provider':provider, 'sid':'abc', 'cwd':'/tmp'}
             with patch('chat_index.shutil.which', return_value='/bin/client'), patch('chat_index.os.chdir') as cd, patch('chat_index.os.execvp') as execute:
                 app.resume(row)
@@ -75,18 +115,18 @@ class IndexTests(unittest.TestCase):
                 execute.assert_called_once_with(provider, expected)
 
     def test_recent_across_tools_and_empty_search(self):
-        for provider, modified in [('claude', 20), ('codex', 30), ('opencode', 10)]:
+        for provider, modified in [('claude', 20), ('codex', 30), ('kimi', 5), ('opencode', 10)]:
             app.put(self.db, provider, 'same-id', provider, '/tmp', modified,
                     'conversation', provider, '1')
         self.assertEqual([r['provider'] for r in app.recent_chats(self.db)],
-                         ['codex', 'claude', 'opencode'])
+                         ['codex', 'claude', 'opencode', 'kimi'])
         self.assertEqual(len(app.recent_chats(self.db, limit=2)), 2)
         self.assertEqual(app.search(self.db), [])
         self.assertEqual(app.search(self.db, '   '), [])
         app.put(self.db, 'opencode', 'same-id', 'updated', '/tmp', 40,
                 'new message', 'opencode', '2')
         self.assertEqual(app.recent_chats(self.db)[0]['provider'], 'opencode')
-        self.assertEqual(len(app.recent_chats(self.db)), 3)
+        self.assertEqual(len(app.recent_chats(self.db)), 4)
 
     def test_literal_punctuation_and_raw_boolean(self):
         app.put(self.db,'claude','a','Café deploy','/tmp',1,'running migrations with sqlite','source','1')
